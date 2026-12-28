@@ -1,0 +1,66 @@
+# Taruh di repo sebagai: .github/workflows/build.yml
+# (hapus zip-build.yml yang lama supaya tidak berjalan dobel)
+name: Build from ZIP
+
+on:
+  push:
+    paths: ['Forge3D-Studio-Complete.zip', '.github/workflows/build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Ekstrak ZIP, uji server MCP, lalu commit source ke repo agar bisa di-deploy.
+  mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract ZIP
+        run: |
+          test -f Forge3D-Studio-Complete.zip || { echo "Upload Forge3D-Studio-Complete.zip ke root repo dulu"; exit 1; }
+          unzip -q -o Forge3D-Studio-Complete.zip -d "$RUNNER_TEMP/proj"
+          G=$(find "$RUNNER_TEMP/proj" -maxdepth 3 -name gradlew | head -1)
+          echo "ROOT=$(dirname "$G")" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build and test MCP server
+        working-directory: ${{ env.ROOT }}/mcp-server
+        run: |
+          npm ci
+          npm run build
+          npm test
+      - name: Commit the extracted source
+        run: |
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'build' --exclude '.gradle' \
+            --exclude 'node_modules' --exclude 'dist' --exclude '.env' "$ROOT"/ ./
+          git config user.name "github-actions"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && { echo "Tidak ada perubahan"; exit 0; }
+          git commit -m "Extract Forge3D Studio source"
+          git pull --rebase && git push
+
+  # APK dibangun terpisah: kalau gagal, deploy MCP tetap tidak terganggu.
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract ZIP
+        run: unzip -q -o Forge3D-Studio-Complete.zip -d "$RUNNER_TEMP/proj"
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: android-actions/setup-android@v3
+        with: { packages: '' }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Tests and APK
+        run: |
+          cd "$(dirname "$(find "$RUNNER_TEMP/proj" -maxdepth 3 -name gradlew | head -1)")"
+          chmod +x gradlew
+          ./gradlew --no-daemon :core:test :app:testDebugUnitTest :app:assembleDebug
+          mkdir -p "$RUNNER_TEMP/apk" && cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/apk/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Forge3D-Studio-debug-apk
+          path: ${{ runner.temp }}/apk/*.apk
+          if-no-files-found: error
